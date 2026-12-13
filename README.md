@@ -1,6 +1,70 @@
-# DE5a White Rabbit — Step7 實體 PPS 同步：階段性驗證
+# DE5a White Rabbit — Step7：CKO 收斂與時序收斂
 
-最新紀錄整理日期：**2026-10-07**；分支：`step7-physical-measurement`。
+最新紀錄整理日期：**2026-11-17**；分支：`exp/step7-main-revalidation-20261115`（尚未合併 main）。
+
+## 最新狀態（2026-11-15～11-17）
+
+以 Pain 上兩台 DE5a 實機驗證，四輪實驗後的結果：
+
+- **時序收斂**：Master／Slave 兩個設計 `TIMING_CLOSED=YES`，所有 corner 最差 hold slack +0.034 ns。
+- **TIME_VALID 300 秒**：兩台皆 PASS。
+- **servo 的 CKO**（32 筆平均後的偏移估測）：以 |CKO|<60 ps 進入 TRACK 後，連續約 300 秒全部 ≤120 ps；
+  四次獨立量測（含 11/17 重新燒錄、跨日）CKO 都在 ±50 ps 以內，標準差約 14 ps。
+
+![2026-11-17 重新燒錄後的 Slave CKO：藍點為 servo 使用的 32 筆平均值，灰點為單次交換值](experiments/step7/EXP-S7-TIMING-CLOSURE-SDC-20261115/analysis/chart-20261117T071412Z/cko-timeseries.png)
+
+與 2026-10-05（下方歷史段落的舊圖）相同縱軸比較：
+
+![Slave CKO 改善前後比較](experiments/step7/EXP-S7-TIMING-CLOSURE-SDC-20261115/analysis/chart-20261117T071412Z/cko-compare-20261005.png)
+
+| 輪 | 變更 | CKO 範圍 | 最長嚴格保持 | 時序收斂 | 紀錄 |
+|---|---|---|---:|---|---|
+| 1 | main 原樣重新燒錄 | −2521..+3799 ps（30 次 8 ns 跳變） | 0 s | 否 | [EXP-S7-MAIN-REVALIDATION](experiments/step7/EXP-S7-MAIN-REVALIDATION-20261115/REPORT.md) |
+| 2 | Master T24P 預設值 2389 → 7500 | −540..+503 ps（0 次跳變） | 8.9 s | 否 | [EXP-S7-MASTER-T24P-7500](experiments/step7/EXP-S7-MASTER-T24P-7500-20261115/REPORT.md) |
+| 3 | PTP 每秒 4 次＋servo 取最近 32 筆平均 | −40..+41 ps | 299.9 s | 否 | [EXP-S7-OFFSET-AVG32-SYNC4HZ](experiments/step7/EXP-S7-OFFSET-AVG32-SYNC4HZ-20261115/REPORT.md) |
+| 4 | SDC：DMTD 時脈約束＋非同步重置例外 | −35..+34 ps | 299.2 s | **是** | [EXP-S7-TIMING-CLOSURE-SDC](experiments/step7/EXP-S7-TIMING-CLOSURE-SDC-20261115/REPORT.md) |
+| 4 重現 | 11/17 同一組 SOF 重新燒錄 | −37..+39 ps | 299.6 s | 是 | 同上 REPORT 最後一段 |
+
+「嚴格保持」＝以 |CKO|<60 ps 進入 TRACK_PHASE 後，每筆都維持 |CKO|≤120 ps 的最長連續時間（目標 120 s）。
+
+### 各輪找到的原因
+
+- **8 ns 跳變**：Master 的 RX 時間戳記 T24P 一直用韌體預設值 2389，Slave 每次開機實測為 7300–7600。
+  差距超過線性化容許範圍（約 ±2 ns），Master 偶爾選錯計數器，round-trip 差一個 8 ns 週期，CKO 跳 ±4 ns。
+- **約 200 ps 的殘差**：兩台 RX 時間戳記每封包各有約 200 ps 的獨立噪聲，單次交換的偏移估測無法 120 秒都 ≤120 ps；
+  改用每秒 4 次交換並平均 32 筆（約 8 秒）後，servo 估測的標準差由約 200 ps 降到約 14 ps。60/120 ps 門檻未改。
+- **時序**：唯一違規是重置訊號跨到 RX 時脈的 4 個暫存器（removal −0.219 ns），其重置值與資料輸入皆為 0，設為 false path；
+  另外 SDC 的 DMTD 產生時脈 pattern 原本沒有匹配任何暫存器，修正後設為非同步時脈群組。
+
+### 重要限制
+
+- **藍點與舊圖的 CKO 定義不同。** 舊圖（10-05）與現在的灰點都是「單次 PTP 交換的偏移」，標準差約 170–180 ps，
+  **仍有約一半超出 ±120 ps**；這部分沒有改善。現在的藍點是 servo 用來判斷與修正的 32 筆平均值。
+- 單次交換的噪聲是量測雜訊還是實體時脈抖動，**目前無法區分**；需要以示波器或時間間隔計數器量測兩台 PPS 邊緣時間差的分布。
+- CKO 是時間戳記推算的偏移，**不是實體 PPS 邊緣量測**；Master T24P 7500 是依 Slave 實測推得；冷開機與長時間穩定性尚未驗證。
+
+### 目前的操作指令
+
+```sh
+cd /home/b10504072/04_WR
+bash scripts/build/build_current.sh             # 改程式後才需要
+bash scripts/build/compile_current.sh           # 約 20 分鐘
+bash scripts/program/program_current.sh         # 用 sudo；或 QUARTUS_PGM_PREFIX= bash scripts/program/program_current.sh（免 sudo）
+bash scripts/monitor/step1_6_dashboard.sh       # Ctrl+C 離開
+DURATION_MS=300000 bash scripts/monitor/capture_cko_hold.sh   # 嚴格保持判定（先關儀表板）
+bash scripts/monitor/verify_time_valid_300s.sh  # TIME_VALID 300 秒
+python scripts/analysis/plot_cko_hold.py <cko.log> --out <資料夾>   # 畫上面的圖
+```
+
+燒錄、儀表板與量測都使用 JTAG，同一時間只能執行一個。
+
+---
+
+以下為 2026-10-07 以前的歷史紀錄，保留原文。
+
+## 2026-10-07 Step7 實體 PPS 同步：階段性驗證
+
+原紀錄分支：`step7-physical-measurement`。
 
 Step6 與 Step7 milestone 現在也已提交完整展開的 **`source/`**，可直接在資料夾內
 依序 build → compile → program → dashboard，不必先解壓。
